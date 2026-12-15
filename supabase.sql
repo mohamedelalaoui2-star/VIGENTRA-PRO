@@ -96,11 +96,14 @@ alter table public.invoices enable row level security;
 drop policy if exists "profiles read self or manager" on public.profiles;
 create policy "profiles read self or manager" on public.profiles for select to authenticated
 using (id = auth.uid() or public.is_manager());
--- Les utilisateurs ne peuvent pas modifier leur rôle eux-mêmes.
+-- Sécurité : seul un responsable peut modifier un profil ou son rôle.
+-- L’ancienne politique autorisait la modification de toute la ligne par son propriétaire,
+-- ce qui pouvait permettre une auto-promotion en manager.
 drop policy if exists "profiles update self safe" on public.profiles;
-create policy "profiles update self safe" on public.profiles for update to authenticated
-using (id = auth.uid() or public.is_manager())
-with check (id = auth.uid() or public.is_manager());
+drop policy if exists "profiles manager update" on public.profiles;
+create policy "profiles manager update" on public.profiles for update to authenticated
+using (public.is_manager())
+with check (public.is_manager());
 
 -- Agents : le responsable gère tout ; l'agent ne voit que sa propre fiche.
 drop policy if exists "agents manager all" on public.agents;
