@@ -83,6 +83,14 @@
     hr { border: 0; border-top: 1px solid var(--line); margin: 20px 0; }
     .hidden { display: none !important; }
     small { color: var(--muted); }
+    label { display:block; color:var(--muted); font-size:13px; margin-top:10px; }
+    select { display:block; width:100%; min-height:49px; padding:13px 15px; margin-top:6px; border-radius:11px; border:1px solid rgba(148,163,184,.23); background:#091221; color:var(--text); font:inherit; }
+    .shift-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
+    .shift-grid input { margin-top:6px; }
+    .shift-item { padding:13px; border:1px solid rgba(215,183,120,.25); background:#0b1423; border-radius:12px; margin-top:10px; }
+    .shift-item strong { color:var(--gold); }
+    #exportShiftsBtn { background:linear-gradient(135deg,#9f7a39,#d7b778); color:#101827; border-color:#d7b778; }
+    @media print { body * { visibility:hidden; } #vacationsCard, #vacationsCard * { visibility:visible; } #vacationsCard { position:absolute; inset:0; width:100%; border:0; box-shadow:none; } #vacationsCard button, #vacationsCard input, #vacationsCard select, #vacationsCard label, #vacationsCard small, #vacationsCard p { display:none!important; } #shiftsList { display:block!important; } .shift-item { color:#111!important; background:#fff!important; border:1px solid #999; break-inside:avoid; } .shift-item strong { color:#111!important; } }
     @media (min-width: 700px) {
       body { padding: 36px 24px 54px; }
       #app { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
@@ -138,6 +146,31 @@
       <input id="siteName" placeholder="Nom du site client" required>
       <button id="addSiteBtn">Enregistrer le site</button>
       <div id="sitesList"></div>
+    </section>
+
+    <section class="card" id="vacationsCard">
+      <h2>Vacations</h2>
+      <p>Crée une vacation, affecte un agent et consulte les services planifiés.</p>
+      <label for="shiftTitle">Intitulé de la vacation</label>
+      <input id="shiftTitle" placeholder="Ex. Gardiennage chantier Montpellier">
+      <label for="shiftDate">Date</label>
+      <input id="shiftDate" type="date">
+      <label for="shiftSite">Site client</label>
+      <select id="shiftSite"><option value="">Choisir un site</option></select>
+      <label for="shiftAgent">Agent affecté</label>
+      <select id="shiftAgent"><option value="">Vacation non affectée</option></select>
+      <div class="shift-grid">
+        <div><label for="shiftStart">Début</label><input id="shiftStart" type="time" value="06:00"></div>
+        <div><label for="shiftEnd">Fin</label><input id="shiftEnd" type="time" value="18:00"></div>
+      </div>
+      <label for="shiftStatus">Statut</label>
+      <select id="shiftStatus"><option value="planifiee">Planifiée</option><option value="a_couvrir">À couvrir</option><option value="confirmee">Confirmée</option></select>
+      <button id="addShiftBtn">Enregistrer la vacation</button>
+      <button id="refreshShiftsBtn" type="button">Actualiser les vacations</button>
+      <p id="shiftStatusMessage" class="status" role="status">Les vacations s'afficheront ici après connexion.</p>
+      <div id="shiftsList"></div>
+      <button id="exportShiftsBtn" type="button">Exporter le planning en PDF</button>
+      <small>Test uniquement : l'enregistrement nécessite une table Supabase « shifts » et les droits d'accès adaptés. Aucun changement de base de données n'est effectué par cette modification.</small>
     </section>
   </main>
 
@@ -227,8 +260,8 @@
       const user = await requireUser();
 
       const [agentsResult, sitesResult] = await Promise.all([
-        db.from("agents").select("*").eq("user_id", user.id).order("full_name"),
-        db.from("sites").select("*").eq("user_id", user.id).order("name")
+        db.from("agents").select("id,full_name,email,phone,qualifications").order("full_name"),
+        db.from("sites").select("id,name").order("name")
       ]);
 
       if (agentsResult.error) throw agentsResult.error;
@@ -257,9 +290,99 @@
         $("sitesList").appendChild(item);
       });
 
+      populateVacationChoices(agentsResult.data, sitesResult.data);
+      await refreshShifts();
       status("VIGENTRA PRO connecté à Supabase.");
     } catch (error) {
       showError(error);
+    }
+  }
+
+  function populateVacationChoices(agents, sites) {
+    const agentSelect = $("shiftAgent");
+    const siteSelect = $("shiftSite");
+    agentSelect.replaceChildren(new Option("Vacation non affectée", ""));
+    siteSelect.replaceChildren(new Option("Choisir un site", ""));
+    agents.forEach(agent => agentSelect.add(new Option(agent.full_name, agent.id)));
+    sites.forEach(site => siteSelect.add(new Option(site.name, site.id)));
+  }
+
+  function formatShiftDate(date) {
+    if (!date) return "";
+    return new Date(date + "T12:00:00").toLocaleDateString("fr-FR");
+  }
+
+  async function refreshShifts() {
+    try {
+      await requireUser();
+      const { data, error } = await db.from("shifts")
+        .select("id,title,shift_date,start_time,end_time,status,site_id,agent_id,sites(name),agents(full_name)")
+        .order("shift_date", { ascending: true });
+      if (error) throw error;
+      const list = $("shiftsList");
+      list.replaceChildren();
+      if (!data.length) {
+        const empty = document.createElement("p");
+        empty.className = "item";
+        empty.textContent = "Aucune vacation enregistrée pour le moment.";
+        list.appendChild(empty);
+      }
+      data.forEach(shift => {
+        const item = document.createElement("article");
+        item.className = "shift-item";
+        const title = document.createElement("strong");
+        title.textContent = shift.title || "Vacation";
+        const detail = document.createElement("div");
+        const site = Array.isArray(shift.sites) ? shift.sites[0] : shift.sites;
+        const agent = Array.isArray(shift.agents) ? shift.agents[0] : shift.agents;
+        detail.textContent = [
+          formatShiftDate(shift.shift_date),
+          site?.name || "Site non précisé",
+          (shift.start_time || "").slice(0,5) + "–" + (shift.end_time || "").slice(0,5),
+          agent?.full_name || "À couvrir",
+          shift.status || "planifiee"
+        ].join(" · ");
+        item.append(title, detail);
+        list.appendChild(item);
+      });
+      $("shiftStatusMessage").textContent = data.length + " vacation(s) chargée(s).";
+    } catch (error) {
+      $("shiftStatusMessage").textContent = "Impossible de charger les vacations : " + (error?.message || String(error)) + ". Vérifie la table shifts et les autorisations Supabase.";
+    }
+  }
+
+  async function addShift() {
+    if (busy) return;
+    const title = $("shiftTitle").value.trim();
+    const shift_date = $("shiftDate").value;
+    const site_id = $("shiftSite").value || null;
+    const agent_id = $("shiftAgent").value || null;
+    const start_time = $("shiftStart").value;
+    const end_time = $("shiftEnd").value;
+    const statusValue = $("shiftStatus").value;
+    if (!title || !shift_date || !start_time || !end_time) {
+      $("shiftStatusMessage").textContent = "Renseigne l'intitulé, la date et les horaires.";
+      return;
+    }
+    if (start_time === end_time) {
+      $("shiftStatusMessage").textContent = "Les heures de début et de fin ne peuvent pas être identiques.";
+      return;
+    }
+    busy = true;
+    try {
+      const user = await requireUser();
+      const { error } = await db.from("shifts").insert({
+        title, shift_date, site_id, agent_id, start_time, end_time,
+        status: statusValue, created_by: user.id
+      });
+      if (error) throw error;
+      $("shiftTitle").value = "";
+      $("shiftStatusMessage").textContent = "Vacation enregistrée.";
+      await refreshShifts();
+    } catch (error) {
+      $("shiftStatusMessage").textContent = "Enregistrement impossible : " + (error?.message || String(error)) + ". Vérifie les droits du compte responsable et la table shifts.";
+    } finally {
+      busy = false;
     }
   }
 
@@ -329,6 +452,9 @@
   $("addAgentBtn").addEventListener("click", addAgent);
   $("addSiteBtn").addEventListener("click", addSite);
   $("refreshBtn").addEventListener("click", refreshData);
+  $("addShiftBtn").addEventListener("click", addShift);
+  $("refreshShiftsBtn").addEventListener("click", refreshShifts);
+  $("exportShiftsBtn").addEventListener("click", () => window.print());
   $("logoutBtn").addEventListener("click", async () => {
     try {
       const { error } = await db.auth.signOut();
